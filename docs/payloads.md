@@ -48,16 +48,11 @@ Datetime values are encoded to ISO 8601 strings by Django's JSON encoder.
 
 Reproq also supports rich argument serialization:
 - `timedelta` values are encoded as `{ "__reproq_type__": "timedelta", ... }`.
-- Django models are encoded by `{ "__reproq_type__": "model", "app_label": "...", "model": "...", "pk": "..." }`.
+- Saved Django models are encoded by `{ "__reproq_type__": "model", "app_label": "...", "model": "...", "database": "default", "pk": "..." }`.
 
 ## 4. Executor Settings Resolution
 
-The configured executor (`-m reproq_django.executor`) resolves settings in this order:
-- `--settings` CLI flag (manual runs only).
-- `spec["django"]["settings_module"]` (if provided in the payload).
-- `DJANGO_SETTINGS_MODULE` environment variable (typical production setup).
-
-The Go worker does not pass `--settings`, so ensure `DJANGO_SETTINGS_MODULE` is set in the worker environment if your payload does not include a settings override.
+The Go worker inherits `DJANGO_SETTINGS_MODULE` for its Python executor. A direct invocation of the executor can specify `--settings`. The canonical task spec has no Django settings override.
 
 ## 5. Payload Transport Modes
 
@@ -70,7 +65,7 @@ Payload modes map to executor flags:
 
 ## 6. Stdout/Stderr Handling
 
-The executor writes only the JSON result envelope to stdout. Task `print()` output is captured internally and suppressed, with a short notice sent to stderr. The worker captures stdout/stderr (up to its configured limits) and can persist them to `logs_uri` when `REPROQ_LOGS_DIR` is set.
+The executor reserves stdout for the JSON result envelope and redirects task output to stderr. The worker captures both streams within its configured limits and can persist them to `logs_uri` when `REPROQ_LOGS_DIR` is set.
 
 ## 7. Worker/Executor Contract
 
@@ -80,9 +75,10 @@ The Go worker invokes its configured Python executable with `-m reproq_django.ex
 Common fields in the spec JSON:
 - `v`: Integer schema version (currently `1`).
 - `task_path`: Python import path for the task (for example `myapp.tasks.send_email`).
+- `backend_alias`: Django Tasks backend alias.
 - `args`: Positional arguments array.
 - `kwargs`: Keyword arguments object.
-- `takes_context`: Boolean; when true, the executor passes a context dict as the first arg.
+- `takes_context`: Boolean. When true, the executor passes a `TaskContext` as the first argument.
 - `queue_name`: Queue name (string).
 - `priority`: Integer priority.
 - `lock_key`: Optional string for concurrency control.
@@ -93,13 +89,13 @@ Common fields in the spec JSON:
 - `exec.max_attempts`: Max attempts before final failure.
 - `provenance.code_ref`: Optional code version identifier.
 - `provenance.pip_lock_hash`: Optional lockfile hash.
-- `django.settings_module`: Optional override for `DJANGO_SETTINGS_MODULE`.
 
 Example payload:
 ```json
 {
   "v": 1,
   "task_path": "myapp.tasks.send_email",
+  "backend_alias": "default",
   "args": [123],
   "kwargs": {"welcome": true},
   "takes_context": false,
@@ -110,8 +106,7 @@ Example payload:
   "concurrency_limit": 0,
   "run_after": null,
   "exec": {"timeout_seconds": 900, "max_attempts": 3},
-  "provenance": {"code_ref": "v1.2.3", "pip_lock_hash": "sha256:..."},
-  "django": {"settings_module": "myproject.settings"}
+  "provenance": {"code_ref": "v1.2.3", "pip_lock_hash": "sha256:..."}
 }
 ```
 
@@ -128,7 +123,7 @@ Failure:
 
 Notes:
 - `traceback` is included when available.
-- The executor exits non-zero on failure; the worker translates this into a `FAILED` task run.
+- The executor exits nonzero on failure. The worker records the failed attempt and applies its retry policy.
 
 ## 8. logs_uri and `reproq logs`
 

@@ -3,7 +3,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Documentation](https://img.shields.io/badge/Docs-View%20Online-indigo)](https://adpena.github.io/reproq-django/)
 
-**Deterministic Background Tasks for Django 6.0+ powered by Go.**
+**PostgreSQL-backed background tasks for Django 6.0+ with a Go worker.**
 
 Reproq is a production-grade tasks backend that combines the ease of Django with the performance and reliability of the [Reproq Worker](https://github.com/adpena/reproq-worker), a high-performance execution engine written in Go.
 
@@ -18,7 +18,7 @@ Reproq is split into two specialized components:
 ## Key Features
 
 - **Postgres-Only**: Uses `SKIP LOCKED` for high-performance claiming.
-- **Deterministic**: Each task has a `spec_hash` for deduplication.
+- **Canonical task identity**: A versioned specification hash supports active-run deduplication.
 - **Django Native**: Implements the Django 6.0 Tasks API.
 - **Periodic Tasks**: Built-in scheduler with Django models.
 - **Monitoring**: TaskRuns + Workers in Django Admin.
@@ -260,14 +260,14 @@ Full reference (examples + exit codes): `docs/cli.md`.
 
 ## ✅ Why Reproq (vs Celery, RQ, Huey)
 
-Reproq is built for teams who want deterministic background tasks without adding Redis or RabbitMQ.
+Reproq uses PostgreSQL for background tasks without a separate broker.
 
 - **No extra broker**: Uses Postgres only; no Redis/RabbitMQ to provision.
-- **Deterministic deduping**: Identical tasks can be coalesced safely.
+- **Active deduplication**: Eligible queued and running tasks with the same canonical spec can share one run.
 - **Django-native**: Implements the Django 6.0 Tasks API end-to-end.
 - **Operationally lean**: One database + one Go worker binary.
 
-If you need complex routing, multi-broker support, or huge existing Celery ecosystems, Celery may still fit better. Reproq prioritizes clarity, determinism, and low operational overhead.
+If you need complex routing, multi-broker support, or huge existing Celery ecosystems, Celery may still fit better. Reproq focuses on low operational overhead.
 
 ---
 
@@ -495,8 +495,8 @@ TASKS = {
         "BACKEND": "reproq_django.backend.ReproqBackend",
         "OPTIONS": {
             # Deduplication (Default: True)
-            # If True, enqueuing a task with the exact same arguments as a 
-            # READY/RUNNING task will return the existing result_id.
+            # An eligible READY/RUNNING task with the same canonical spec
+            # can return its existing result_id.
             "DEDUP_ACTIVE": True,
 
             # Execution Timeout (Default: 900)

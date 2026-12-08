@@ -1,6 +1,8 @@
-# Deterministic Tasks & Deduplication
+<a name="deterministic-tasks--deduplication"></a>
 
-Reproq features a powerful deterministic execution model based on **Specification Hashing**.
+# Canonical Task Identity and Active Deduplication
+
+Reproq stores versioned canonical JSON and hashes its exact UTF-8 bytes. This gives equal specifications equal hashes and lets the backend coalesce eligible active runs.
 
 ## What is Spec Hashing?
 
@@ -8,19 +10,20 @@ When you enqueue a task, Reproq generates a SHA256 hash of the "specification":
 - Task name (e.g., `myapp.tasks.send_email`)
 - Arguments (`args`)
 - Keyword arguments (`kwargs`)
+- Backend alias and whether the task takes a context
 - Queue name
 - Priority
 - Lock key (if provided)
 - Concurrency key/limit (if provided)
 - Run-after timestamp
 - Execution settings (timeout, max attempts)
-- Provenance metadata (when configured)
+- Optional code and lockfile provenance identifiers
 
 This hash is stored in the `spec_hash` column.
 
 ## Automatic Deduplication
 
-In your `TASKS` settings, you can enable `DEDUP_ACTIVE`:
+Active deduplication is enabled by default. Set `DEDUP_ACTIVE` in your backend options to make the policy explicit.
 
 ```python
 TASKS = {
@@ -33,25 +36,24 @@ TASKS = {
 }
 ```
 
-When `DEDUP_ACTIVE` is True, Reproq will check if a task with the **exact same specification** is already in a `READY` or `RUNNING` state. If it is, the new enqueue request will simply return the existing task instead of creating a duplicate.
+With `DEDUP_ACTIVE` enabled, enqueue can return an existing nonperiodic run in the routed queue database. The row must have the same specification hash, opt into deduplication and be in the stored `READY` or `RUNNING` state. A run that finishes before the next enqueue no longer qualifies. A deferred run can still qualify while its stored status is `READY`. Workflow members opt out.
 
 Example:
 ```python
 result_1 = send_welcome_email.enqueue(123)
 result_2 = send_welcome_email.enqueue(123)
 
-# With DEDUP_ACTIVE enabled, both results refer to the same task run.
-assert result_1.id == result_2.id
+# The second result can reuse the first ID while that run remains active.
 ```
 
 ### Benefits
-- **Idempotency**: Prevents accidental double-clicks or double-triggers from spawning redundant work.
+- **Duplicate enqueue protection**: Coalesces matching eligible submissions while an active run exists.
 - **Resource Efficiency**: Saves database space and worker cycles.
 - **Simplified Logic**: You don't need to manually check if a job is already running before enqueuing it.
 
 ## Forcing a Run
 
-If you want to bypass deduplication for a specific call, change a non-functional argument (like a timestamp) or disable dedup for that backend.
+Use a distinct operation identifier when the application intends to perform a new operation. To allow duplicate active specs on a dedicated backend, disable its deduplication setting.
 
 Example with a deploy identifier:
 ```python
@@ -60,6 +62,8 @@ import uuid
 deploy_id = str(uuid.uuid4())
 notify_deploy_success.enqueue(deploy_id=deploy_id)
 ```
+
+Generate that identifier once per intended operation and retain it across retries. An active spec hash covers queue admission. A task can run again after lease expiry or replay, and an already accepted external effect can occur again. Record the operation ID under a unique constraint in the same transaction as the local database effect. For external effects, use provider idempotency or reconcile uncertain acceptance. [Worker execution and effect state](https://github.com/adpena/reproq-worker/blob/main/ARCHITECTURE.md#execution-and-effect-state)
 
 Scheduling and concurrency options also participate in the spec hash. Use
 Django's task options and ReproQ's concurrency decorator:
@@ -91,10 +95,13 @@ task_run = TaskRun.objects.get(result_id=result_1.id)
 print(task_run.spec_hash)
 ```
 
-ReproQ stores versioned canonical JSON with sorted keys and its typed argument
-codec, then hashes the exact UTF-8 bytes. The codec preserves values such as
-`Decimal`, `UUID`, datetimes and source-bound saved model references. Literal
-marker dictionaries remain ordinary user data.
+ReproQ stores versioned canonical JSON with sorted keys and hashes the exact
+UTF-8 bytes. Django's JSON encoder represents decimals, UUIDs and datetimes as
+strings. The argument codec round-trips timedeltas and resolves saved model
+references against the current state of their source database. Literal marker
+dictionaries remain ordinary user data. Code and lockfile provenance strings
+are recorded metadata. A reproducible run also needs verified executable and
+input versions.
 
 ### Note on `lock_key`
 `lock_key` is included in the canonical spec hash. Tasks that differ only by `lock_key` will **not** deduplicate when `DEDUP_ACTIVE` is enabled.
