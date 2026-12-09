@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reproq-django"
-version = "0.1.538"
+version = "0.1.539"
 description = "PostgreSQL-backed Django Tasks with a Go worker and fenced retries"
 readme = "README.md"
 authors = [{name = "Alejandro Peña", email = "adpena@gmail.com"}]

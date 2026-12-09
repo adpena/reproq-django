@@ -50,7 +50,7 @@ Package builds require `setuptools>=84.1.0` and `wheel>=0.46.2`.
 ## ⚡ Quickstart
 
 [ReproQ Django](https://pypi.org/project/reproq-django/) defaults to
-[Worker v0.0.149](https://github.com/adpena/reproq-worker/releases/tag/v0.0.149).
+[Worker v0.0.150](https://github.com/adpena/reproq-worker/releases/tag/v0.0.150).
 The pair uses `worker_python_bin:1` and the migration-owned schema-v2/executor-protocol2
 contract. For upgrades from older queue schemas, follow the historical-schema
 adoption and draining requirements below.
@@ -109,13 +109,13 @@ def send_welcome_email(user_id: int) -> str:
 Bootstrap writes a config file, installs the worker binary, and applies committed
 Django migrations. This package's migrations own the queue schema.
 Set `WORKER_SHA256` to the SHA-256 published for your platform in the
-[v0.0.149 release](https://github.com/adpena/reproq-worker/releases/tag/v0.0.149).
+[v0.0.150 release](https://github.com/adpena/reproq-worker/releases/tag/v0.0.150).
 
 ```bash
-uv run python manage.py reproq init --tag v0.0.149 --sha256 "$WORKER_SHA256"
+uv run python manage.py reproq init --tag v0.0.150 --sha256 "$WORKER_SHA256"
 ```
 
-For reviewed paired development, select the local v0.0.149 worker and skip
+For reviewed paired development, select the local v0.0.150 worker and skip
 the hosted download:
 
 ```bash
@@ -130,18 +130,17 @@ flags when migration execution must be deferred.
 ### 5. Install a Worker separately when needed
 
 Skip this step if bootstrap already installed the Worker. The installer detects
-the OS and architecture and fetches that tag's binary from GitHub. SDK 0.1.537
-selects v0.0.149 by default. With SDK 0.1.536, use the
-explicit tag and checksum to select v0.0.149.
+the OS and architecture and fetches that tag's binary from GitHub. SDK 0.1.539 selects v0.0.150 by default. This pair enforces detached replay
+protection for tasks whose backend opts in.
 
 Downloads must match the publisher's checksum sidecar or GitHub release-asset
 SHA-256 digest before the binary is made executable or its version is queried.
 For reproducible deployment, pin both a release tag and the digest of the
-binary for the target OS and architecture. For v0.0.149, use the reviewed digest
+binary for the target OS and architecture. For v0.0.150, use the reviewed digest
 of that release's binary for the selected platform:
 
 ~~~bash
-uv run python manage.py reproq install --tag v0.0.149 --sha256 "$WORKER_SHA256"
+uv run python manage.py reproq install --tag v0.0.150 --sha256 "$WORKER_SHA256"
 ~~~
 
 The same options work with init and upgrade. An explicit digest disables
