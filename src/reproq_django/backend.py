@@ -10,6 +10,7 @@ from asgiref.sync import sync_to_async
 
 from .models import TaskRun
 from .proxy import TaskResultProxy
+from .replay_policy import DENY_REPLAY, REPLAY_POLICY_KEY, allow_replay
 from .specs import build_spec, spec_fields
 from .db import format_result_id, parse_result_id, resolve_queue_db, validate_result_id_routing
 from .signals import task_enqueued
@@ -108,8 +109,10 @@ class ReproqBackend(BaseTaskBackend):
             code_ref=self.options.get("CODE_REF"), pip_lock_hash=self.options.get("PIP_LOCK_HASH"),
         )
         expires_in = self.options.get("EXPIRES_IN")
+        replay_metadata = {} if allow_replay(self.options) else {"metadata_json": {REPLAY_POLICY_KEY: DENY_REPLAY}}
         return {
             **spec_fields(spec),
+            **replay_metadata,
             "backend_alias": self.alias, "queue_name": queue_name,
             "priority": priority, "run_after": run_after_dt,
             "task_path": spec.payload["task_path"], "status": "READY", "errors_json": [],
@@ -142,6 +145,7 @@ class ReproqBackend(BaseTaskBackend):
             dedupe_active=True, periodic_name__isnull=True,
         ).first()
         if existing:
+            self._check_reused_run_policy(entry, existing.metadata_json)
             result = self._result_proxy(existing.result_id, db_alias=db_alias)
             self._notify_enqueued(result, spec_normalized, db_alias)
             return result
@@ -158,6 +162,7 @@ class ReproqBackend(BaseTaskBackend):
                 dedupe_active=True, periodic_name__isnull=True,
             ).first()
             if row:
+                self._check_reused_run_policy(entry, row.metadata_json)
                 result = self._result_proxy(row.result_id, db_alias=db_alias)
                 self._notify_enqueued(result, spec_normalized, db_alias)
                 return result
@@ -203,26 +208,39 @@ class ReproqBackend(BaseTaskBackend):
             by_hash = {}
             for entry in entries:
                 by_hash.setdefault(entry["spec_hash"], entry)
+            protected = not allow_replay(self.options)
+            fields = ("spec_hash", "result_id", "metadata_json") if protected else ("spec_hash", "result_id")
             known = {}
             for chunk in _chunked(list(by_hash)):
-                known.update(manager.filter(
+                for key, result_id, *metadata in manager.filter(
                     spec_hash__in=chunk, status__in=["READY", "RUNNING"],
                     dedupe_active=True, periodic_name__isnull=True,
-                ).values_list("spec_hash", "result_id"))
+                ).values_list(*fields):
+                    if protected:
+                        self._check_reused_run_policy(by_hash[key], metadata[0])
+                    known[key] = result_id
             pending = [TaskRun(**entry) for key, entry in by_hash.items() if key not in known]
             if pending:
-                manager.bulk_create(pending, ignore_conflicts=True, batch_size=1000)
-                for chunk in _chunked([run.spec_hash for run in pending]):
-                    known.update(manager.filter(
-                        spec_hash__in=chunk, status__in=["READY", "RUNNING"],
-                        dedupe_active=True, periodic_name__isnull=True,
-                    ).values_list("spec_hash", "result_id"))
+                # Roll back this database's inserts if a concurrent enqueue
+                # returned an active task with no required replay restriction.
+                from django.db import transaction
+
+                with transaction.atomic(using=alias):
+                    manager.bulk_create(pending, ignore_conflicts=True, batch_size=1000)
+                    for chunk in _chunked([run.spec_hash for run in pending]):
+                        for key, result_id, *metadata in manager.filter(
+                            spec_hash__in=chunk, status__in=["READY", "RUNNING"],
+                            dedupe_active=True, periodic_name__isnull=True,
+                        ).values_list(*fields):
+                            if protected:
+                                self._check_reused_run_policy(by_hash[key], metadata[0])
+                            known[key] = result_id
+                    for entry in by_hash.values():
+                        if entry["spec_hash"] not in known:
+                            # A competing run finished after the insert attempt.
+                            known[entry["spec_hash"]] = self._insert_prepared(entry, alias)
             for entry in entries:
-                result_id = known.get(entry["spec_hash"])
-                if result_id is None:
-                    # A competing run may have completed between insert and
-                    # lookup. The ordinary enqueue path resolves that race.
-                    result_id = self._insert_prepared(entry, alias)
+                result_id = known[entry["spec_hash"]]
                 results[id(entry)] = self._result_proxy(result_id, db_alias=alias)
 
         for alias in grouped:
@@ -231,6 +249,13 @@ class ReproqBackend(BaseTaskBackend):
         for alias, entry in ordered:
             self._notify_enqueued(results[id(entry)], entry["spec_json"], alias, notify_worker=False)
         return [results[id(entry)] for _, entry in ordered]
+
+    @staticmethod
+    def _check_reused_run_policy(entry, metadata):
+        if entry.get("metadata_json", {}).get(REPLAY_POLICY_KEY) == DENY_REPLAY and (
+            not isinstance(metadata, dict) or metadata.get(REPLAY_POLICY_KEY) != DENY_REPLAY
+        ):
+            raise RuntimeError("An active matching task lacks replay protection. Reconcile it before enqueueing again.")
 
     def _insert_prepared(self, entry, alias):
         from django.db import transaction
@@ -243,6 +268,7 @@ class ReproqBackend(BaseTaskBackend):
                 dedupe_active=True, periodic_name__isnull=True,
             ).first()
             if row is not None and entry["dedupe_active"]:
+                self._check_reused_run_policy(entry, row.metadata_json)
                 return row.result_id
             raise
 

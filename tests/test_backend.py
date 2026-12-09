@@ -176,6 +176,32 @@ class TestReproqBackend(unittest.TestCase):
         self.assertEqual(results[0].id, results[1].id)
         self.assertEqual(TaskRun.objects.count(), 1)
 
+    def test_protected_enqueue_refuses_an_unprotected_active_match(self):
+        from reproq_django.replay_policy import DENY_REPLAY, REPLAY_POLICY_KEY
+
+        task = Task(func=my_func, priority=0, queue_name="q", backend="default", run_after=None)
+        original = self.backend.enqueue(task, (1,), {})
+        self.backend.options["ALLOW_REPLAY"] = False
+
+        with self.assertRaisesRegex(RuntimeError, "lacks replay protection"):
+            self.backend.enqueue(task, (1,), {})
+        with self.assertRaisesRegex(RuntimeError, "lacks replay protection"):
+            self.backend.bulk_enqueue([(task, (2,), {}), (task, (1,), {})])
+        self.assertEqual(TaskRun.objects.count(), 1)
+        self.assertEqual(TaskRun.objects.get(pk=original.id).metadata_json, {})
+
+        single = self.backend.enqueue(task, (2,), {})
+        first, second = self.backend.bulk_enqueue([(task, (2,), {}), (task, (3,), {})])
+        self.assertEqual(single.id, first.id)
+        self.assertEqual(
+            TaskRun.objects.get(pk=first.id).metadata_json,
+            {REPLAY_POLICY_KEY: DENY_REPLAY},
+        )
+        self.assertEqual(
+            TaskRun.objects.get(pk=second.id).metadata_json,
+            {REPLAY_POLICY_KEY: DENY_REPLAY},
+        )
+
     def test_bulk_enqueue_applies_expires_in(self):
         my_func.__module__ = "test_module"
         task = Task(func=my_func, priority=0, queue_name="q", backend="default", run_after=None)

@@ -9,6 +9,7 @@ from django.db import connections, transaction
 from django.utils import timezone
 
 from .db import resolve_queue_db, validate_result_id_routing
+from .replay_policy import allow_replay
 from .schema_contract import require_schema_contract
 from .specs import SPEC_VERSION, build_spec
 from .concurrency import task_option
@@ -152,6 +153,8 @@ def register_periodic(*, name, schedule, task, args=(), kwargs=None,
     task_path = task if isinstance(task, str) else _resolve_task_path(task_object)
     alias = getattr(task_object, "backend", "default")
     options = task_backends[alias].options
+    if not allow_replay(options):
+        raise ValueError("Periodic tasks do not yet support ALLOW_REPLAY=False.")
     queue = queue_name or getattr(task_object, "queue_name", None) or "default"
     routed_alias = resolve_queue_db(queue)
     db_alias = using or routed_alias

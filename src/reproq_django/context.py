@@ -11,6 +11,7 @@ from django.tasks import TaskContext as DjangoTaskContext, task_backends
 from .db import format_result_id
 from .models import TaskRun
 from .proxy import TaskResultProxy
+from .replay_policy import REPLAY_POLICY_KEY
 from .schema_contract import require_schema_contract
 from .serialization import normalize_json
 from .specs import SPEC_VERSION
@@ -74,6 +75,10 @@ def _load_owned(claim):
     return run
 
 
+def _task_metadata(metadata):
+    return {key: value for key, value in metadata.items() if key != REPLAY_POLICY_KEY}
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TaskContext(DjangoTaskContext):
     """Native immutable context with explicit fenced metadata extensions."""
@@ -91,7 +96,7 @@ class TaskContext(DjangoTaskContext):
             raw_id=str(run.pk),
         )._bind_run(run, prime_arguments=True)
         result._source()
-        return cls(task_result=result, _claim=claim, metadata=dict(run.metadata_json))
+        return cls(task_result=result, _claim=claim, metadata=_task_metadata(run.metadata_json))
 
     @property
     def result_id(self):
@@ -130,10 +135,12 @@ class TaskContext(DjangoTaskContext):
         self.task_result._bind_run(run, prime_arguments=True)
         self.task_result._source()
         self.metadata.clear()
-        self.metadata.update(run.metadata_json)
+        self.metadata.update(_task_metadata(run.metadata_json))
 
     def save_metadata(self):
         payload = normalize_json(self.metadata)
+        if REPLAY_POLICY_KEY in payload:
+            raise ValueError("Task metadata cannot set the reserved replay policy.")
         require_schema_contract(connections[self.db_alias])
         with transaction.atomic(using=self.db_alias):
             # PostgreSQL can evaluate even volatile WHERE before an unchanged
@@ -142,11 +149,16 @@ class TaskContext(DjangoTaskContext):
                 TaskRun.objects.using(self.db_alias)
                 .filter(result_id=self.result_id)
                 .select_for_update()
-                .values_list("result_id", flat=True)
+                .values_list("result_id", "metadata_json")
                 .first()
             )
             if locked is None:
                 raise LeaseLostError("Task no longer exists")
+            _, retained = locked
+            if not isinstance(retained, dict):
+                raise ValueError("Task metadata must be a JSON object")
+            if REPLAY_POLICY_KEY in retained:
+                payload[REPLAY_POLICY_KEY] = retained[REPLAY_POLICY_KEY]
             changed = _owned_run(self._claim).update(
                 metadata_json=payload, updated_at=_LeaseNow()
             )

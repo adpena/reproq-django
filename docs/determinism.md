@@ -85,6 +85,26 @@ def refresh_user(user_id):
 refresh_user.enqueue(123)
 ```
 
+## Protecting Tasks With Side Effects
+
+Set `OPTIONS["ALLOW_REPLAY"] = False` on a backend for tasks that
+must never be copied into a new run through the replay command. This setting
+persists on new rows and applies to direct, async, bulk, and workflow enqueue.
+An active matching row must already carry the restriction for enqueue to
+reuse it. Registering a periodic task on this backend is refused, since the
+database-owned periodic enqueuer does not apply this setting.
+Disable or reconcile earlier schedules for that backend before relying on
+the restriction. Changing the configuration does not stop registered schedules.
+
+Install a Go Worker advertising `operations.replay_policy: 1` on every
+operator path before relying on the guard. Earlier Go binaries do not
+understand the restriction. Existing rows require explicit reconciliation and
+marking. Detached replays permitted by policy retain the source expiry and
+refuse expired work. A same-row retry retains its original task metadata and
+still invokes the handler. Design the handler to give the same intended effect
+across attempts and use a durable effect identifier or provider idempotency key
+across distinct enqueue calls.
+
 ## Inspecting a Spec Hash
 You can look up the canonical hash for a task run in the database:
 

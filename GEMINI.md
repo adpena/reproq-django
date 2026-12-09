@@ -122,5 +122,7 @@ If you are an AI agent analyzing this project:
 ## Task Schema Additions
 Recent additions include:
 - `concurrency_key`/`concurrency_limit` in `task_runs` and `periodic_tasks`.
-- `metadata_json` for task progress metadata.
+- `metadata_json` for task progress metadata. The reserved
+  `reproq_replay_policy` field controls detached replay. Fenced context writes
+  preserve it and exclude it from task-owned metadata.
 - `reproq_queue_controls` for queue pause/resume.

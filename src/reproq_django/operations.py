@@ -8,10 +8,13 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 
 from django.db import connections
+from django.db.models import BooleanField, ExpressionWrapper, Q
+from django.db.models.functions import Now
 
 from .capabilities import require_worker_capabilities
 from .db import parse_result_id
 from .models import TaskRun
+from .replay_policy import replay_blocked
 from .schema_contract import require_schema_contract
 from .specs import read_task_spec
 from .processes import capture_stdout
@@ -37,6 +40,11 @@ def validate_task_operation_source(operation, row):
         return None
     if row.spec_version != 1:
         raise OperationError('Legacy/unknown task specs cannot be replayed or retried; inspect original intent explicitly')
+    if operation == 'replay':
+        if replay_blocked(row.metadata_json):
+            raise OperationError('Detached replay is disabled for this task. Inspect its outcome before requesting a new operation.')
+        if row.replay_expired:
+            raise OperationError('This task has expired. Inspect its intent before scheduling new work.')
     if operation == 'retry' and row.workflow_id is not None:
         raise OperationError('Terminal workflow tasks cannot be retried in place; enqueue a fresh workflow or replay a detached single task')
     try:
@@ -45,9 +53,17 @@ def validate_task_operation_source(operation, row):
         raise OperationError('Canonical task intent is invalid; inspect it before retry or replay') from error
 
 
+def _task_operation_sources(queryset, operation):
+    if operation == 'replay':
+        return queryset.annotate(
+            replay_expired=ExpressionWrapper(Q(expires_at__lte=Now()), output_field=BooleanField()),
+        ).values(*_TASK_OPERATION_FIELDS, 'metadata_json', 'replay_expired')
+    return queryset.values(*_TASK_OPERATION_FIELDS)
+
+
 def _selection_source_snapshot(queryset, identifiers, operation):
     sources = {}
-    rows = queryset.filter(pk__in=identifiers).order_by('result_id').values(*_TASK_OPERATION_FIELDS).distinct()
+    rows = _task_operation_sources(queryset.filter(pk__in=identifiers), operation).order_by('result_id').distinct()
     for fields in rows.iterator(chunk_size=1):
         row = SimpleNamespace(**fields)
         spec = validate_task_operation_source(operation, row)
@@ -125,11 +141,16 @@ def task_operation(operation, result_id, *, using=None):
     _require_queue_schema(alias)
     if operation in {'replay', 'retry'}:
         try:
-            fields = TaskRun.objects.using(alias).values(*_TASK_OPERATION_FIELDS).get(pk=identifier)
+            fields = _task_operation_sources(TaskRun.objects.using(alias), operation).get(pk=identifier)
         except TaskRun.DoesNotExist as error:
             raise OperationError('Task no longer exists; reload its current state') from error
         validate_task_operation_source(operation, SimpleNamespace(**fields))
-    binary, environment, _ = _operation_context(alias)
+    binary, environment, capabilities = _operation_context(alias)
+    if operation == 'replay':
+        operations = capabilities.get('operations')
+        if (not isinstance(operations, dict) or type(operations.get('replay_policy')) is not int
+                or operations['replay_policy'] != 1):
+            raise OperationError('Install a reviewed Go worker with guarded replay before replaying a task.')
     _invoke([binary, *_TASK_COMMANDS[operation], '--id', str(identifier)], environment)
 
 

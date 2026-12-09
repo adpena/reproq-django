@@ -74,6 +74,25 @@ def test_current_context_loads_and_saves_with_the_live_token():
     assert run.metadata_json == {"owner": "current", "progress": 0}
 
 
+def test_saving_task_metadata_preserves_replay_protection_added_after_claim():
+    from reproq_django.replay_policy import DENY_REPLAY, REPLAY_POLICY_KEY
+
+    run = running()
+    context = context_for(run)
+    TaskRun.objects.filter(pk=run.pk).update(
+        metadata_json={"owner": "current", REPLAY_POLICY_KEY: DENY_REPLAY},
+    )
+    context.metadata["progress"] = 1
+    context.save_metadata()
+    context.load_metadata()
+    assert context.metadata == {"owner": "current", "progress": 1}
+    run.refresh_from_db()
+    assert run.metadata_json == {**context.metadata, REPLAY_POLICY_KEY: DENY_REPLAY}
+    context.metadata[REPLAY_POLICY_KEY] = None
+    with pytest.raises(ValueError, match="reserved replay policy"):
+        context.save_metadata()
+
+
 def test_legacy_row_cannot_enter_the_current_executor_context():
     run = running(spec_version=0)
     with pytest.raises(LeaseLostError):

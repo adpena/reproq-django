@@ -32,7 +32,8 @@ def operator(monkeypatch):
         admin = TaskRunAdmin(TaskRun, AdminSite())
         notices = []
         admin.message_user = lambda request, message, level=None: notices.append(str(message))
-        context = Mock(return_value=('owned-worker', {'REPROQ_DATABASE_URL': 'owned-queue'}, {}))
+        context = Mock(return_value=('owned-worker', {'REPROQ_DATABASE_URL': 'owned-queue'},
+                                     {'operations': {'replay_policy': 1}}))
         invoke = Mock(return_value=b'')
         monkeypatch.setattr(operations, '_operation_context', context)
         monkeypatch.setattr(operations, '_invoke', invoke)
@@ -109,7 +110,7 @@ def test_complete_ordinary_selection_submits_without_models_or_count(operator, m
     ('retry', 'legacy'), ('replay', 'legacy'), ('retry', 'workflow'),
     ('retry', 'checksum'), ('replay', 'checksum'),
     ('retry', 'delivery'), ('replay', 'delivery'),
-    ('retry', 'native_options'), ('replay', 'native_options'),
+    ('retry', 'native_options'), ('replay', 'native_options'), ('replay', 'protected'), ('replay', 'expired'),
 ])
 def test_complete_mixed_selection_refuses_before_any_worker_request(operator, monkeypatch, operation, kind):
     admin, request, notices, context, invoke = operator
@@ -120,6 +121,10 @@ def test_complete_mixed_selection_refuses_before_any_worker_request(operator, mo
         changes = {'workflow_id': uuid4()}
     elif kind == 'checksum':
         changes = {'canonical_spec_text': second.canonical_spec_text + ' '}
+    elif kind == 'protected':
+        changes = {'metadata_json': {'reproq_replay_policy': 'deny'}}
+    elif kind == 'expired':
+        changes = {'expires_at': timezone.now() - timedelta(minutes=1)}
     elif kind == 'delivery':
         changes = {'queue_name': 'different-delivery'}
     else:
@@ -263,3 +268,12 @@ def test_large_canonical_sources_are_fetched_one_at_a_time(operator, monkeypatch
     admin.retry_failed_tasks(request, TaskRun.objects.all())
     assert batches and max(batches) == 1
     assert invoke.call_count == 6 and notices[-1].startswith('Submitted 6 retry')
+
+
+def test_replay_refuses_an_older_worker(operator):
+    _, _, _, context, invoke = operator
+    context.return_value = ('old-worker', {}, {})
+    row = failed()
+    with pytest.raises(operations.OperationError, match='Go worker with guarded replay'):
+        operations.task_operation('replay', str(row.pk), using='default')
+    invoke.assert_not_called()
