@@ -1,4 +1,24 @@
-# Reproq Django Agent Guidelines
+# ReproQ Django Agent Guidelines
+
+## Assign work by outcome
+
+Define success against a specific input. For behavior changes, include a
+case that should fail. Challenge assumptions with evidence. If blocked,
+try another approach within scope, finish independent work and report the
+missing prerequisite. Ask before changing the requested outcome.
+
+When authorized and useful, delegate to one subagent, or two for independent
+tasks with disjoint files. Honor lower limits. Reviewers count toward the cap and
+work one at a time. No nested delegation. The coordinator owns shared files
+and integration.
+Give each agent the goal, base revision, allowed paths, constraints and check.
+Return findings or a diff with evidence, limitations and any needed decision.
+
+For example, follow one logical operation from enqueue through a lost
+acknowledgement and retry. Verify active deduplication separately from the
+business effect. Use a stable operation ID and a transaction, provider
+idempotency or reconciliation as appropriate. A specification hash alone
+cannot prove exactly one delivery. See [task identity and effects](docs/determinism.md).
 
 ## Main Authority and Task Closeout
 
@@ -15,23 +35,21 @@ Use the [Elephant & Goldfish Model](https://github.com/google/elephant-goldfish-
 
 Require independent adversarial review of the exact landing diff. After each repair that affects correctness, data integrity, security, or operations, review the repair and adjacent paths that could repeat the failure. Repeat until the exact diff has no open actionable findings. Reuse checks whose inputs still match. A separate broader audit may look for independent failure modes beyond the changed paths.
 
-As an agent working on `reproq-django`, you must adhere to the following standards:
-
-## 1. Integration Integrity
+## Integration Integrity
 - Ensure the Django schema and logic remain compatible with the Go `reproq-worker`.
 - Use `uv` for all Python commands (install, migrations, tests).
-- Run `uv run pytest` to verify changes in the locked environment.
+- Run `make check` for locked Ruff and pytest with the dev extra.
 - Before landing Python compatibility or dependency changes, run both locked local checks on Python 3.12, 3.13, 3.14, and 3.15: `uv run --isolated --locked --extra dev --python <version> ruff check .` and `uv run --isolated --locked --extra dev --python <version> pytest`. Keep each interpreter's environment isolated and verify the installed package versions; a classifier alone is not compatibility evidence.
 
-## 2. Observability & API
+## Observability & API
 - Enhance `reproq_stats_api` to provide high-level insights (e.g., periodic task status, worker health).
 - Ensure the TUI metrics proxy is secure and performant.
 
-## 3. Worker Lifecycle
+## Worker Lifecycle
 - The `python manage.py reproq` command is the source of truth for worker management.
-- Always verify that the Go binary installation/build process is robust across platforms.
+- Check the default Worker tag in `src/reproq_django/worker_install.py` against verified platform artifacts. For a pair change, exercise `uv run python manage.py reproq doctor` in a configured consumer and check executor protocol and schema before a real task. Keep the queue DSN separate from the business DSN.
 
-## 4. Documentation & Release
+## Documentation & Release
 - Keep `GEMINI.md` updated with any changes to the task schema or executor logic.
 - Preserve published migration bytes and append necessary forward migrations.
   Committed Django migrations are the sole queue-schema DDL authority; never
@@ -42,7 +60,7 @@ As an agent working on `reproq-django`, you must adhere to the following standar
 - Update version strings together (`pyproject.toml` and `src/reproq_django/__init__.py`) when releasing.
 - Preserve published tags, releases, and assets for reproducibility. Retire obsolete current code and active artifacts instead; never move a released tag or replace published assets.
 
-## 5. Render Env Var Safety
+## Render Env Var Safety
 - The Render API `PUT /services/{id}/env-vars` **replaces the entire env var set**.
 - Always `GET` the current env vars first, compare with `render.yaml`, and only then apply changes.
 - Never assume a partial update; verify you are not deleting required keys (e.g., `PYTHON_VERSION`, `DATABASE_URL`).
