@@ -28,31 +28,29 @@ def require_schema_contract(connection):
         except SchemaAdoptionError as exc:
             raise SchemaContractError(str(exc)) from exc
     with connection.cursor() as cursor:
-        tables = set(connection.introspection.table_names(cursor))
-        if not {"reproq_schema_contract", "django_migrations"}.issubset(tables):
-            raise SchemaContractError(
-                "ReproQ schema contract is missing; apply committed Django migrations "
-                "on the selected queue database (legacy databases require explicit adoption)."
-            )
-        prefix = '"public".' if connection.vendor == "postgresql" else ""
+        # The PostgreSQL binding check above already verifies both tables.
+        prefix = '"public".'
+        if connection.vendor != "postgresql":
+            prefix = ""
+            tables = set(connection.introspection.table_names(cursor))
+            if not {"reproq_schema_contract", "django_migrations"}.issubset(tables):
+                raise SchemaContractError(
+                    "ReproQ schema contract is missing; apply committed Django migrations "
+                    "on the selected queue database (legacy databases require explicit adoption)."
+                )
+        # Observe the marker and both history counts in the same statement.
+        # A second marker is enough to reject the contract, regardless of ID.
         cursor.execute(
-            "SELECT singleton_id, version, contract_id, migration_identity, capabilities "
-            "FROM " + prefix + "reproq_schema_contract"
+            "SELECT singleton_id, version, contract_id, migration_identity, capabilities, "
+            f"(SELECT COUNT(*) FROM {prefix}django_migrations AS h WHERE h.app = %s AND h.name = %s), "
+            f"(SELECT COUNT(*) FROM {prefix}django_migrations AS h WHERE h.app = %s AND h.name = %s) "
+            f"FROM {prefix}reproq_schema_contract LIMIT 2",
+            ["reproq_django", SCHEMA_MIGRATION, "reproq_django", "0002_schema_contract_v1"],
         )
         rows = cursor.fetchall()
-        cursor.execute(
-            "SELECT COUNT(*) FROM " + prefix + "django_migrations WHERE app = %s AND name = %s",
-            ["reproq_django", SCHEMA_MIGRATION],
-        )
-        recorded = cursor.fetchone()[0]
-        cursor.execute(
-            "SELECT COUNT(*) FROM " + prefix + "django_migrations WHERE app = %s AND name = %s",
-            ["reproq_django", "0002_schema_contract_v1"],
-        )
-        baseline_recorded = cursor.fetchone()[0]
     if len(rows) != 1:
         raise SchemaContractError("ReproQ requires exactly one schema contract marker.")
-    singleton_id, version, contract_id, migration_id, capabilities = rows[0]
+    singleton_id, version, contract_id, migration_id, capabilities, recorded, baseline_recorded = rows[0]
     # SQLite's cursor returns JSON as text; PostgreSQL decodes it through psycopg.
     if isinstance(capabilities, str):
         import json

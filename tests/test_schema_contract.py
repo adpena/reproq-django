@@ -9,6 +9,7 @@ import pytest
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.recorder import MigrationRecorder
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from reproq_django.models import RateLimit, SchemaContract, TaskRun, WorkflowRun
@@ -120,9 +121,34 @@ def test_unknown_contract_version_fails_closed():
         SchemaContract.objects.update(version=SCHEMA_VERSION)
 
 
+def test_contract_reads_marker_and_both_history_counts_together_every_time():
+    with CaptureQueriesContext(connection) as queries:
+        assert require_schema_contract(connection)["version"] == SCHEMA_VERSION
+    assert len(queries) == (4 if connection.vendor == "postgresql" else 2)
+    with transaction.atomic():
+        SchemaContract.objects.all().delete()
+        with pytest.raises(SchemaContractError, match="exactly one"):
+            require_schema_contract(connection)
+        transaction.set_rollback(True)
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite malformed marker fixture")
+def test_duplicate_contract_markers_fail_closed():
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TEMP TABLE reproq_schema_contract AS "
+            "SELECT * FROM main.reproq_schema_contract UNION ALL "
+            "SELECT * FROM main.reproq_schema_contract"
+        )
+        with pytest.raises(SchemaContractError, match="exactly one"):
+            require_schema_contract(connection)
+        transaction.set_rollback(True)
+
+
 @pytest.mark.parametrize("missing,duplicate", [
     ("0002_schema_contract_v1", None),
     (None, "0002_schema_contract_v1"),
+    (None, SCHEMA_MIGRATION),
     (SCHEMA_MIGRATION, "0002_schema_contract_v1"),
     ("0002_schema_contract_v1", SCHEMA_MIGRATION),
 ])
